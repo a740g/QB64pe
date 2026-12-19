@@ -816,18 +816,7 @@ static constexpr inline uint16_t keyboard_get_device_code_for_glfw(GLUTEmu_Keybo
 }
 
 static void Keyboard_ReportDeviceEvent(uint32_t code, bool down) {
-    if (!device_last)
-        return;
-
-    device_struct *d = &devices[1]; // keyboard device
-    if (code >= (uint32_t)d->lastbutton)
-        return;
-
-    if (getDeviceEventButtonValue(d, d->queued_events - 1, code) != down) {
-        int32_t eventIndex = createDeviceEvent(d);
-        setDeviceEventButtonValue(d, eventIndex, code, down ? 1 : 0);
-        commitDeviceEvent(d);
-    }
+    DeviceInput_KeyboardButton(code, down);
 }
 
 static int32_t keyheld(uint32_t x) {

@@ -378,7 +378,6 @@ EXE_LIBS += $(libqb-objs-y)
 include $(PATH_INTERNAL_C)/parts/audio/extras/build.mk
 include $(PATH_INTERNAL_C)/parts/audio/build.mk
 include $(PATH_INTERNAL_C)/parts/core/build.mk
-include $(PATH_INTERNAL_C)/parts/input/game_controller/build.mk
 include $(PATH_INTERNAL_C)/parts/video/font/build.mk
 include $(PATH_INTERNAL_C)/parts/video/image/build.mk
 include $(PATH_INTERNAL_C)/parts/gui/build.mk
@@ -464,16 +463,8 @@ else
 endif
 
 ifneq ($(filter y,$(DEP_DEVICEINPUT)),)
-	EXE_LIBS += $(QB_DEVICE_INPUT_LIB)
-
 	CXXFLAGS += -DDEPENDENCY_DEVICEINPUT
-	ifeq ($(OS),win)
-		CXXLIBS += -lxinput -ldinput8 -ldxguid -lwbemuuid -loleaut32
-	endif
-
 	QBLIB_NAME := $(addsuffix 1,$(QBLIB_NAME))
-
-	LICENSE_IN_USE += libstem_gamepad
 else
 	QBLIB_NAME := $(addsuffix 0,$(QBLIB_NAME))
 endif
@@ -539,7 +530,7 @@ endif
 
 QBLIB := $(PATH_INTERNAL_C)/$(QBLIB_NAME).o
 
-$(QBLIB): $(PATH_INTERNAL_C)/libqb.cpp
+$(QBLIB): $(PATH_INTERNAL_C)/libqb.cpp $(PATH_LIBQB)/include/event.h $(PATH_LIBQB)/include/game_controller.h $(PATH_LIBQB)/include/main-thread.h $(PATH_LIBQB)/include/glut-emu.h
 	$(CXX) $(CXXFLAGS) $< -c -o $@
 
 ifeq ($(OS),win)

@@ -431,15 +431,8 @@ void Mouse_QueueButtonUpEvent(int button, double x, double y) {
     mouse_event_queue.Push(event);
     last_gui_pushed = event;
 
-    if (device_last && button >= 1 && button <= Mouse_MaxSupportedButtons) {
-        device_struct *d = &devices[2];
-        if (button <= d->lastbutton) {
-            const int32_t deviceIdx = MouseCanonicalToDeviceButtonIndex(button);
-            int32_t eventIndex = createDeviceEvent(d);
-            setDeviceEventButtonValue(d, eventIndex, deviceIdx, 0);
-            commitDeviceEvent(d);
-        }
-    }
+    if (button >= 1 && button <= Mouse_MaxSupportedButtons)
+        DeviceInput_MouseButton(MouseCanonicalToDeviceButtonIndex(button), false);
 }
 
 void Mouse_QueueButtonDownEvent(int button, double x, double y) {
@@ -451,15 +444,8 @@ void Mouse_QueueButtonDownEvent(int button, double x, double y) {
     mouse_event_queue.Push(event);
     last_gui_pushed = event;
 
-    if (device_last && button >= 1 && button <= Mouse_MaxSupportedButtons) {
-        device_struct *d = &devices[2];
-        if (button <= d->lastbutton) {
-            const int32_t deviceIdx = MouseCanonicalToDeviceButtonIndex(button);
-            int32_t eventIndex = createDeviceEvent(d);
-            setDeviceEventButtonValue(d, eventIndex, deviceIdx, 1);
-            commitDeviceEvent(d);
-        }
-    }
+    if (button >= 1 && button <= Mouse_MaxSupportedButtons)
+        DeviceInput_MouseButton(MouseCanonicalToDeviceButtonIndex(button), true);
 }
 
 void Mouse_QueuePositionEvent(double x, double y, GLUTEnum_MouseCursorMode mode) {
@@ -519,49 +505,17 @@ void Mouse_QueuePositionEvent(double x, double y, GLUTEnum_MouseCursorMode mode)
     mouse_event_queue.Push(reset);
     last_gui_pushed = reset;
 
-    if (device_last) {
-        device_struct *d = &devices[2]; // mouse
-
-        // Report cursor position on axes, and relative movement on wheels only when disabled.
-        int32_t eventIndex = createDeviceEvent(d);
-        if (mode != GLUTEnum_MouseCursorMode::Disabled) {
-            double fx = x;
-            fx -= x_offset;
-            int32_t z = x_monitor - x_offset * 2;
-            if (fx < 0)
-                fx = 0;
-            if (fx >= z)
-                fx = z - 1;
-            fx = fx / (double)(z - 1); // 0 to 1
-            fx *= 2.0;                 // 0 to 2
-            fx -= 1.0;                 // -1 to 1
-
-            double fy = y;
-            fy -= y_offset;
-            z = y_monitor - y_offset * 2;
-            if (fy < 0)
-                fy = 0;
-            if (fy >= z)
-                fy = z - 1;
-            fy = fy / (double)(z - 1); // 0 to 1
-            fy *= 2.0;                 // 0 to 2
-            fy -= 1.0;                 // -1 to 1
-
-            setDeviceEventAxisValue(d, eventIndex, 0, fx);
-            setDeviceEventAxisValue(d, eventIndex, 1, fy);
-        } else {
-            setDeviceEventWheelValue(d, eventIndex, 0, movementx);
-            setDeviceEventWheelValue(d, eventIndex, 1, movementy);
-        }
-        commitDeviceEvent(d);
-
-        if (mode == GLUTEnum_MouseCursorMode::Disabled) {
-            // Reset event: keep the movement event visible once, then clear its wheels.
-            eventIndex = createDeviceEvent(d);
-            setDeviceEventWheelValue(d, eventIndex, 0, 0.0);
-            setDeviceEventWheelValue(d, eventIndex, 1, 0.0);
-            commitDeviceEvent(d);
-        }
+    // Report cursor position on axes, and relative movement on wheels when disabled.
+    if (mode == GLUTEnum_MouseCursorMode::Disabled) {
+        DeviceInput_MouseMotion(movementx, movementy);
+    } else {
+        const auto normalize = [](double value, int32_t offset, int32_t extent) {
+            const double range = static_cast<double>(extent) - 2.0 * offset - 1.0;
+            if (range <= 0.0)
+                return 0.0;
+            return std::clamp((value - offset) / range, 0.0, 1.0) * 2.0 - 1.0;
+        };
+        DeviceInput_MousePosition(normalize(x, x_offset, x_monitor), normalize(y, y_offset, y_monitor));
     }
 }
 
@@ -586,17 +540,7 @@ void Mouse_QueueScrollEvent(double x, double y, double xOffset, double yOffset) 
     mouse_event_queue.Push(reset);
     last_gui_pushed = reset;
 
-    if (device_last) {
-        device_struct *d = &devices[2];
-        int32_t eventIndex = createDeviceEvent(d);
-        setDeviceEventWheelValue(d, eventIndex, 2, -yOffset); // _WHEEL(3) = Y
-        setDeviceEventWheelValue(d, eventIndex, 3, xOffset);  // _WHEEL(4) = X
-        commitDeviceEvent(d);
-        eventIndex = createDeviceEvent(d);
-        setDeviceEventWheelValue(d, eventIndex, 2, 0.0f);
-        setDeviceEventWheelValue(d, eventIndex, 3, 0.0f);
-        commitDeviceEvent(d);
-    }
+    DeviceInput_MouseScroll(xOffset, -yOffset);
 }
 
 void GLUT_MOUSE_BUTTON_FUNC(double x, double y, GLUTEmu_MouseButton button, GLUTEmu_ButtonAction action) {

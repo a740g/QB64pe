@@ -1,6 +1,6 @@
 #include "libqb-common.h"
 
-#include "completion.h"
+#include "game_controller.h"
 #include "glut-emu.h"
 #include "gui.h"
 #include "keyboard.h"
@@ -9,8 +9,12 @@
 #include "mouse.h"
 #include "thread.h"
 #include "window.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 
 // FIXME: These extern variable and function definitions should probably go
 // somewhere more global so that they can be referenced by libqb.cpp
@@ -37,6 +41,11 @@ static void GLUT_WINDOW_FOCUS_FUNC(bool focused) {
 
 // Performs all of the FreeGLUT initialization except for calling glutMainLoop()
 static void initialize_glut() {
+    if (!GLUTEmu_Initialize()) {
+        gui_alert("Failed to initialize GLFW");
+        exit(EXIT_FAILURE);
+    }
+
     GLUTEmu_WindowSetHint(GLUTEmu_WindowHint::FramebufferSamples, 4);
     GLUTEmu_WindowSetHint(GLUTEmu_WindowHint::FramebufferDoubleBuffer, true);
 #if defined(QB64_LINUX)
@@ -93,26 +102,30 @@ static void initialize_glut() {
     // GLUTEmu_SystemSetPollFunction(TermEmu_Update);
 }
 
-static bool glut_is_started;
+static std::atomic_bool glut_is_started{false};
 // True only on the initial thread that owns GLUT. thread_local avoids any
 // platform-specific thread-ID API and works on Windows, Linux and macOS.
 static thread_local bool current_thread_owns_glut;
-static struct completion glut_thread_starter;
-static struct completion *glut_thread_initialized;
+static std::mutex ownerStateMutex;
+static std::condition_variable ownerStateChanged;
+static bool showRequested;
 
 void libqb_start_glut_thread() {
     if (glut_is_started)
         return;
 
-    struct completion init;
-    completion_init(&init);
+    if (libqb_is_glut_thread()) {
+        initialize_glut();
+        std::lock_guard lock(ownerStateMutex);
+        glut_is_started = true;
+        ownerStateChanged.notify_all();
+        return;
+    }
 
-    glut_thread_initialized = &init;
-
-    completion_finish(&glut_thread_starter);
-
-    completion_wait(&init);
-    completion_clear(&init);
+    std::unique_lock lock(ownerStateMutex);
+    showRequested = true;
+    ownerStateChanged.notify_all();
+    ownerStateChanged.wait(lock, [] { return glut_is_started.load(); });
 }
 
 // Checks whether the GLUT thread is running
@@ -126,12 +139,16 @@ bool libqb_is_glut_thread() {
 
 void libqb_glut_presetup() {
     current_thread_owns_glut = true;
+    GLUTEmu_Prepare();
 
     if (!screen_hide) {
         initialize_glut(); // Initialize GLUT if the screen isn't hidden
         glut_is_started = true;
-    } else {
-        completion_init(&glut_thread_starter);
+    } else if (GameController_Enabled()) {
+        // GLFW can poll joysticks before creating a window. If the native
+        // display is unavailable, keep running and retry when _SCREENSHOW
+        // or a desktop query requests graphical initialization.
+        GLUTEmu_Initialize();
     }
 }
 
@@ -141,31 +158,37 @@ void libqb_start_main_thread() {
     struct libqb_thread *main_loop = libqb_thread_new();
     libqb_thread_start(main_loop, MAIN_LOOP, NULL);
 
-    // This happens for $SCREENHIDE programs. This thread waits on the
-    // `glut_thread_starter` completion, which will get completed if a
-    // _ScreenShow is used.
-    if (!glut_is_started) {
-        completion_wait(&glut_thread_starter);
+    // Initially hidden programs must still service native controllers and
+    // owner-thread requests, including exit, before _SCREENSHOW creates a window.
+    while (!glut_is_started) {
+        GLUTEmu_ServiceDeviceInput();
 
-        initialize_glut();
-        glut_is_started = true;
+        std::unique_lock lock(ownerStateMutex);
+        if (showRequested) {
+            lock.unlock();
+            initialize_glut();
+            lock.lock();
+            glut_is_started = true;
+            ownerStateChanged.notify_all();
+            break;
+        }
 
-        if (glut_thread_initialized)
-            completion_finish(glut_thread_initialized);
+        const auto pending = [] { return showRequested || GLUTEmu_HasPendingWork(); };
+        if (GameController_Running())
+            ownerStateChanged.wait_for(lock, std::chrono::milliseconds(8), pending);
+        else
+            ownerStateChanged.wait(lock, pending);
     }
 
     GLUTEmu_MainLoop();
 }
 
-// Due to GLUT making use of cleanup via atexit, exit() must run on the thread
-// that owns GLUT. Calls from another thread are transferred through the GLUT
-// queue. Calls already executing on the GLUT thread exit directly; queueing
-// and waiting there would deadlock the thread against its own message queue.
+void libqb_wake_main_thread() {
+    std::lock_guard lock(ownerStateMutex);
+    ownerStateChanged.notify_all();
+}
+
+// GLFW must be terminated by its owner even before a window has been created.
 void libqb_exit(int exitcode) {
-    if (libqb_is_glut_up() && !libqb_is_glut_thread()) {
-        GLUTEmu_ProgramExit(exitcode);
-    } else {
-        // If GLUT isn't running then we're free to do the exit() call from here
-        exit(exitcode);
-    }
+    GLUTEmu_ProgramExit(exitcode);
 }

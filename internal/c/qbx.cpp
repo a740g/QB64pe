@@ -29,7 +29,7 @@ int32 tab_LPRINT = 0;      // 1=dest is LPRINT image
 uint64 *nothingvalue; // a pointer to 8 empty bytes in dblock
 uint32 bkp_new_error = 0;
 qbs *nothingstring;
-uint32 qbevent = 0;
+std::atomic<uint32> qbevent{0};
 uint8 suspend_program = 0;
 uint8 stop_program = 0;
 uint8_t cmem[1114099]; // 16*65535+65535+3 (enough for highest referenceable dword in conv memory)
@@ -554,346 +554,6 @@ run_failed:
 #endif
 }
 
-// note: index 0 is unused
-int32 device_last = 0;   // last used device
-int32 device_max = 1000; // number of allocated indexes
-device_struct *devices = (device_struct *)calloc(1000 + 1, sizeof(device_struct));
-
-static constexpr size_t kDeviceAxisWheelSize = sizeof(double);
-
-// device_struct helper functions
-uint8 getDeviceEventButtonValue(device_struct *device, int32 eventIndex, int32 objectIndex) {
-    return *(device->events + eventIndex * device->event_size + device->lastaxis * kDeviceAxisWheelSize + device->lastwheel * kDeviceAxisWheelSize +
-             objectIndex);
-}
-
-void setDeviceEventButtonValue(device_struct *device, int32 eventIndex, int32 objectIndex, uint8 value) {
-    *(device->events + eventIndex * device->event_size + device->lastaxis * kDeviceAxisWheelSize + device->lastwheel * kDeviceAxisWheelSize + objectIndex) =
-        value;
-}
-
-double getDeviceEventAxisValue(device_struct *device, int32 eventIndex, int32 objectIndex) {
-    return *(double *)(device->events + eventIndex * device->event_size + objectIndex * kDeviceAxisWheelSize);
-}
-
-void setDeviceEventAxisValue(device_struct *device, int32 eventIndex, int32 objectIndex, double value) {
-    *(double *)(device->events + eventIndex * device->event_size + objectIndex * kDeviceAxisWheelSize) = value;
-}
-
-double getDeviceEventWheelValue(device_struct *device, int32 eventIndex, int32 objectIndex) {
-    return *(double *)(device->events + eventIndex * device->event_size + device->lastaxis * kDeviceAxisWheelSize + objectIndex * kDeviceAxisWheelSize);
-}
-
-void setDeviceEventWheelValue(device_struct *device, int32 eventIndex, int32 objectIndex, double value) {
-    *(double *)(device->events + eventIndex * device->event_size + device->lastaxis * kDeviceAxisWheelSize + objectIndex * kDeviceAxisWheelSize) = value;
-}
-
-void setupDevice(device_struct *device) {
-    int32 size = (int32)(device->lastaxis * kDeviceAxisWheelSize + device->lastwheel * kDeviceAxisWheelSize) + device->lastbutton;
-    size += (int32)sizeof(int64_t); // for appended ordering index
-    size += (int32)sizeof(int64_t) - 1;
-    size = size - (size & ((int32)sizeof(int64_t) - 1)); // align to int64_t boundary
-    device->event_size = size;
-    device->events = (uint8 *)calloc(2, device->event_size); // create initial 'current' and 'previous' events
-    device->max_events = 2;
-    device->queued_events = 2;
-    device->connected = 1;
-    device->used = 1;
-}
-
-int32 createDeviceEvent(device_struct *device) {
-    uint8 *cp, *cp2;
-    if (device->queued_events == device->max_events) { // expand/shift event buffer
-        if (device->max_events >= QUEUED_EVENTS_LIMIT) {
-            // discard base message
-            memmove(device->events, device->events + device->event_size, (device->queued_events - 1) * device->event_size);
-            device->queued_events--;
-        } else {
-            cp = (uint8 *)calloc(device->max_events * 2, device->event_size);       // create new buffer
-            memcpy(cp, device->events, device->queued_events * device->event_size); // copy events from old buffer into
-                                                                                    // new buffer
-            cp2 = device->events;
-            device->events = cp;
-            device->max_events *= 2;
-            free(cp2);
-        }
-    }
-    // copy previous event data into new event
-    memmove(device->events + device->queued_events * device->event_size, device->events + (device->queued_events - 1) * device->event_size, device->event_size);
-    *(int64 *)(device->events + (device->queued_events * device->event_size) + (device->event_size - (int32)sizeof(int64_t))) =
-        device_event_index++; // set global event index
-    int32 eventIndex = device->queued_events;
-    return eventIndex;
-}
-
-void commitDeviceEvent(device_struct *device) {
-    device->queued_events++;
-}
-
-int32 func__devices() {
-    return device_last;
-}
-
-int32 device_selected = 0;
-
-qbs *func__device(int32 i, int32 passed) {
-    if (!passed)
-        i = device_selected;
-    if (i < 1 || i > device_last) {
-        error(5);
-        return qbs_new(0, 1);
-    }
-    return qbs_new_txt(devices[i].name);
-}
-
-int32 func__deviceinput(int32 i, int32 passed) {
-    static device_struct *d;
-    static int32 retval;
-    retval = -1;
-    device_selected = -1;
-
-    if (!passed) {
-        // find oldest event across all devices
-        static int32 i2;
-        static int64 index, lowest_index;
-        i2 = -1;
-        for (i = 1; i <= device_last; i++) {
-            d = &devices[i];
-            if (d->queued_events > 2) {
-                index = *(int64 *)((d->events + d->event_size * 2) + (d->event_size - (int32)sizeof(int64_t)));
-                if ((i2 == -1) || (index < lowest_index)) {
-                    i2 = i;
-                    lowest_index = index;
-                    retval = i2;
-                } // first/lower
-            } // queued_events>2
-        } // i
-        if (i2 != -1)
-            i = i2;
-        else
-            return 0;
-    }
-
-    if (i < 1 || i > device_last)
-        error(5);
-    d = &devices[i];
-
-    device_selected = i;
-
-    if (d->queued_events > 2) {
-        memmove(d->events, ((uint8 *)d->events) + d->event_size, (d->queued_events - 1) * d->event_size);
-        d->queued_events--;
-        return retval;
-    }
-
-    return 0;
-}
-
-int32 func__button(int32 i, int32 passed) {
-    if (device_selected < 1 || device_selected > device_last) {
-        error(5);
-        return 0;
-    }
-    static device_struct *d;
-    d = &devices[device_selected];
-    if (!passed)
-        i = 1;
-    if (i < 1 || i > d->lastbutton) {
-        error(5);
-        return 0;
-    }
-    if (getDeviceEventButtonValue(d, 1, i - 1))
-        return -1;
-    return 0;
-}
-
-int32 func__buttonchange(int32 i, int32 passed) {
-    if (device_selected < 1 || device_selected > device_last) {
-        error(5);
-        return 0;
-    }
-    static device_struct *d;
-    d = &devices[device_selected];
-    if (!passed)
-        i = 1;
-    if (i < 1 || i > d->lastbutton) {
-        error(5);
-        return 0;
-    }
-    static int32 old_value, value;
-    value = getDeviceEventButtonValue(d, 1, i - 1);
-    old_value = getDeviceEventButtonValue(d, 0, i - 1);
-    if (value > old_value)
-        return -1;
-    if (value < old_value)
-        return 1;
-    return 0;
-}
-
-double func__axis(int32 i, int32 passed) {
-    if (device_selected < 1 || device_selected > device_last) {
-        error(5);
-        return 0;
-    }
-    static device_struct *d;
-    d = &devices[device_selected];
-    if (!passed)
-        i = 1;
-    if (i < 1 || i > d->lastaxis) {
-        error(5);
-        return 0;
-    }
-    return getDeviceEventAxisValue(d, 1, i - 1);
-}
-
-double func__wheel(int32 i, int32 passed) {
-    if (device_selected < 1 || device_selected > device_last) {
-        error(5);
-        return 0;
-    }
-    static device_struct *d;
-    d = &devices[device_selected];
-    if (!passed)
-        i = 1;
-    if (i < 1 || i > d->lastwheel) {
-        error(5);
-        return 0;
-    }
-    return getDeviceEventWheelValue(d, 1, i - 1);
-}
-
-int32 func__lastbutton(int32 di, int32 passed) {
-    if (!passed)
-        di = device_selected;
-    if (di < 1 || di > device_last)
-        error(5);
-    static device_struct *d;
-    d = &devices[di];
-    return d->lastbutton;
-}
-
-int32 func__lastaxis(int32 di, int32 passed) {
-    if (!passed)
-        di = device_selected;
-    if (di < 1 || di > device_last)
-        error(5);
-    static device_struct *d;
-    d = &devices[di];
-    return d->lastaxis;
-}
-
-int32 func__lastwheel(int32 di, int32 passed) {
-    if (!passed)
-        di = device_selected;
-    if (di < 1 || di > device_last)
-        error(5);
-    static device_struct *d;
-    d = &devices[di];
-    return d->lastwheel;
-}
-
-onstrig_struct *onstrig = (onstrig_struct *)calloc(65536, sizeof(onstrig_struct)); // note: up to 256 controllers with up to
-                                                                                   // 256 buttons each supported
-int32 onstrig_inprogress = 0;
-
-void onstrig_setup(int32 i, int32 controller, int32 controller_passed, uint32 id, int64 pass) {
-    // note: pass is ignored by ids not requiring a pass value
-    if (is_error_pending())
-        return;
-    if (i < 0 || i > 65535) {
-        error(5);
-        return;
-    }
-    if (controller_passed) {
-        if (controller < 1 || controller > 65535) {
-            error(5);
-            return;
-        }
-    } else {
-        controller = 1;
-        if (i & 2) {
-            controller = 2;
-            i -= 2;
-        }
-    }
-    static int32 button;
-    button = (i >> 2) + 1;
-    if (i & 1) {
-        error(5);
-        return;
-    } //'currently down' state cannot be used as an ON STRIG event
-    if (controller > 256 || button > 256)
-        return;                                // error-less exit for (currently) unsupported ranges
-    i = (controller - 1) * 256 + (button - 1); // reindex
-    onstrig[i].state = 0;
-    onstrig[i].pass = pass;
-    onstrig[i].id = id; // id must be set last because it is the trigger
-                        // variable
-    if (device_last == 0)
-        func__devices(); // init device interface (if not already setup)
-}
-
-void sub_strig(int32 i, int32 controller, int32 option, int32 passed) {
-    // ref: "[(?[,?])]{ON|OFF|STOP}"
-    if (is_error_pending())
-        return;
-    // Note: QuickBASIC ignores STRIG ON and STRIG OFF statements--the
-    // statements are provided for compatibility with earlier versions,
-    //      Reference: http://www.antonis.de/qbebooks/gwbasman/strig.html
-    //      QB64 makes STRIG ON/OFF/STOP change the checking status for all
-    //      buttons
-    static int32 i1, i2;
-    if (passed > 0) {
-        if (i < 0 || i > 65535) {
-            error(5);
-            return;
-        }
-        if (passed & 2) {
-            if (controller < 1 || controller > 65535) {
-                error(5);
-                return;
-            }
-        } else {
-            controller = 1;
-            if (i & 2) {
-                controller = 2;
-                i -= 2;
-            }
-        }
-        static int32 button;
-        button = (i >> 2) + 1;
-        if (i & 1) {
-            error(5);
-            return;
-        } //'currently down' state cannot be used as an ON STRIG event
-        if (controller > 256 || button > 256)
-            return;                                // error-less exit for (currently) unsupported ranges
-        i = (controller - 1) * 256 + (button - 1); // reindex
-        i1 = i;
-        i2 = i;
-    } else {
-        i1 = 0;
-        i2 = 65535;
-    }
-    for (i = i1; i <= i2; i++) {
-        // ref: uint8 active;//0=OFF, 1=ON, 2=STOP
-        if (option == 1) { // ON
-            onstrig[i].active = 1;
-            if (onstrig[i].state)
-                qbevent = 1;
-        }
-        if (option == 2) { // OFF
-            onstrig[i].active = 0;
-            onstrig[i].state = 0;
-        }
-        if (option == 3) { // STOP
-            onstrig[i].active = 2;
-            if (onstrig[i].state)
-                onstrig[i].state = 1;
-        }
-    } // i
-}
-
 int32 ontimer_nextfree = 1;
 int32 *ontimer_freelist = (int32 *)malloc(32);
 uint32 ontimer_freelist_size = 8;      // number of elements in the freelist
@@ -1061,46 +721,20 @@ void TIMERTHREAD(void *unused) {
 }
 
 void events() {
-    int32 i, x, d, di;
+    int32 i;
+    uint32 x;
     int64 i64;
 
-// onstrig events
-onstrig_recheck:
-    if (!error_handling) { // no new calls happen whilst error handling
-        di = 0;
-        for (d = 1; d <= device_last; d++) {
-            if (devices[d].type == 1) {
-                if (di <= 255) {
-                    for (i = 0; i <= 255; i++) {
-                        if (onstrig[(di << 8) + i].id) {
-                            if (onstrig[(di << 8) + i].active == 1) { // if STOPped, event will be postponed
-                                if (onstrig[(di << 8) + i].state) {
-                                    if (!onstrig_inprogress) {
-                                        onstrig_inprogress = 1;
-                                        onstrig[(di << 8) + i].state--;
-                                        x = onstrig[(di << 8) + i].id;
-                                        i64 = onstrig[(di << 8) + i].pass;
-                                        switch (x) {
+    // The registry consumes the pending event under its mutex. Generated BASIC
+    // handlers must execute outside that mutex since they can read devices.
+    while (!error_handling && DeviceInput_TakeStrigEvent(x, i64)) {
+        switch (x) {
 #include "onstrig.txt"
-                                        // example.....
-                                        // case 1:
-                                        //...
-                                        // break;
-                                        default:
-                                            break;
-                                        } // switch
-                                        onstrig_inprogress = 0;
-                                        goto onstrig_recheck;
-                                    } //! inprogress
-                                } // state
-                            } // active==1
-                        } // id
-                    } // i
-                } // di<=255
-                di++;
-            } // type==1
-        } // d
-    } //! error_handling
+        default:
+            break;
+        }
+        DeviceInput_FinishStrigEvent();
+    }
 
 // onkey events
 onkey_recheck:
@@ -1200,6 +834,11 @@ void evnt(uint32 linenumber, uint32 inclinenumber, const char *incfilename) {
         if (sub_gl_called == 0)
             events();
     }
+
+    // If this event check deferred BASIC handlers, retain the wake-up for any
+    // queued controller presses until BASIC can dispatch them.
+    if (error_handling || is_error_pending() || sub_gl_called != 0)
+        DeviceInput_NotifyPendingStrigEvents();
 }
 
 uint8 *redim_preserve_cmem_buffer = (uint8 *)malloc(65536); // used for temporary storage only (move to libqbx?)

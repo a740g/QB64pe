@@ -6,8 +6,10 @@
 #include "libqb-common.h"
 
 #include "completion.h"
+#include "game_controller.h"
 #include "graphics.h"
 #include "logging.h"
+#include "main-thread.h"
 #include "mutex.h"
 
 #include "glut-emu.h"
@@ -33,7 +35,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
+#include <mutex>
 #include <queue>
 #include <string>
 #include <thread>
@@ -460,24 +464,77 @@ class GLUTEmu {
         }
     };
 
-    class MessageProgramExit : public Message {
+    class MessageScreenGetMode : public Message {
       public:
-        int exitCode;
+        std::tuple<int, int, int> mode;
 
-        MessageProgramExit(int exitCode) : Message(false), exitCode(exitCode) {
-            libqb_log_trace("Program exit requested with code: %d", exitCode);
-        }
+        MessageScreenGetMode() : Message(true) {}
 
         void Execute() override {
-            libqb_log_trace("Program exiting with code %d", exitCode);
-            GLUTEmu::Instance().WindowSetCloseFunction(nullptr);
-            GLUTEmu::Instance().WindowSetShouldClose(true);
-            exit(exitCode);
+            mode = GLUTEmu::Instance().ScreenGetMode();
         }
     };
 
     std::tuple<int, int, int> ScreenGetMode() {
+        if (MessageIsMainThread())
+            Initialize();
+        std::lock_guard lock(screenModeMutex);
         return screenMode;
+    }
+
+    bool Initialize() {
+        if (!MessageIsMainThread())
+            return false;
+
+        if (glfwInitialized)
+            return true;
+
+        int platform = GLFW_ANY_PLATFORM;
+#if defined(QB64_LINUX)
+        if (glfwPlatformSupported(GLFW_PLATFORM_X11)) {
+            platform = GLFW_PLATFORM_X11;
+            libqb_log_trace("Forcing GLFW to use X11 platform");
+        }
+#endif
+
+        glfwInitHint(GLFW_PLATFORM, platform);
+        glfwInitHint(GLFW_JOYSTICK_HAT_BUTTONS, GLFW_FALSE);
+        if (glfwInit() != GLFW_TRUE)
+            return false;
+
+        glfwInitialized = true;
+        libqb_log_trace("GLFW %s initialized", glfwGetVersionString());
+        monitor = WindowGetCurrentMonitorInfo();
+        GameController_Start();
+        return true;
+    }
+
+    // GLFW input can be serviced before the actual window is created, provided
+    // the native window system is available.
+    void ServiceDeviceInput() {
+        if (!MessageIsMainThread())
+            return;
+        ProcessExit();
+        if (glfwInitialized) {
+            glfwPollEvents();
+            GameController_Poll();
+        }
+        MessageProcess();
+        ProcessExit();
+    }
+
+    bool HasPendingWork() const {
+        libqb_mutex_guard guard(msgQueueMutex);
+        return !msgQueue.empty() || requestedExitCode.load() != NoExitRequested;
+    }
+
+    void RequestExit(int code) {
+        int64_t expected = NoExitRequested;
+        requestedExitCode.compare_exchange_strong(expected, code);
+        if (MessageIsMainThread())
+            ProcessExit();
+        else
+            libqb_wake_main_thread();
     }
 
     template <typename T> void WindowSetHint(GLUTEmu_WindowHint hint, T value) const {
@@ -2350,11 +2407,14 @@ class GLUTEmu {
                     isMainLoopRunning = true;
 
                     while (glfwWindowShouldClose(window) == GLFW_FALSE) {
+                        ProcessExit();
                         if (windowIdleFunction != nullptr) {
                             glfwPollEvents();
                         } else {
-                            glfwWaitEventsTimeout(1.0);
+                            glfwWaitEventsTimeout(GameController_Enabled() ? 0.008 : 0.05);
                         }
+
+                        GameController_Poll();
 
 #if defined(QB64_LINUX)
                         // Present only after GLFW has processed the event batch.
@@ -2364,6 +2424,7 @@ class GLUTEmu {
                             systemPollFunction();
 
                         MessageProcess();
+                        ProcessExit();
 
                         if (windowIdleFunction != nullptr) {
 #if defined(QB64_WINDOWS)
@@ -2419,7 +2480,10 @@ class GLUTEmu {
             libqb_mutex_guard guard(msgQueueMutex);
             msgQueue.push(msg);
         }
-        glfwPostEmptyEvent();
+        if (isMainLoopRunning)
+            glfwPostEmptyEvent();
+        else
+            libqb_wake_main_thread();
     }
 
     [[nodiscard]] double TimeGet() const {
@@ -2441,6 +2505,20 @@ class GLUTEmu {
     GLUTEmu &operator=(GLUTEmu &&) = delete;
 
   private:
+    static constexpr int64_t NoExitRequested = std::numeric_limits<int64_t>::min();
+
+    void ProcessExit() {
+        const auto code = requestedExitCode.load();
+        if (code != NoExitRequested) {
+            libqb_log_trace("Program exiting with code %d", static_cast<int>(code));
+            if (window) {
+                WindowSetCloseFunction(nullptr);
+                WindowSetShouldClose(true);
+            }
+            std::exit(static_cast<int>(code));
+        }
+    }
+
     GLUTEmu() {
         mainThreadId = std::this_thread::get_id();
         msgQueueMutex = libqb_mutex_new();
@@ -2458,25 +2536,10 @@ class GLUTEmu {
         // Listen for GLFW error messages and route them to libqb logging
         glfwSetErrorCallback([](int error_code, const char *description) { libqb_log_error("GLFW error %d: %s", error_code, description); });
 
-#ifdef QB64_LINUX
-        if (glfwPlatformSupported(GLFW_PLATFORM_X11) == GLFW_TRUE) {
-            glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
-            libqb_log_trace("Forcing GLFW to use X11 platform");
-        } else {
-            libqb_log_warn("X11 platform not supported by GLFW, some features may not work correctly");
-        }
-#endif
-
-        if (glfwInit() == GLFW_TRUE) {
-            libqb_log_trace("GLFW %s initialized", glfwGetVersionString());
-            monitor = WindowGetCurrentMonitorInfo();
-        } else {
-            // This will get caught outside because the window creation will fail
-            libqb_log_error("Failed to initialize GLFW");
-        }
     }
 
     ~GLUTEmu() {
+        GameController_Stop();
         if (cursor != nullptr) {
             glfwDestroyCursor(cursor);
             cursor = nullptr;
@@ -2494,8 +2557,10 @@ class GLUTEmu {
             libqb_log_trace("Window closed");
         }
 
-        glfwTerminate();
-        libqb_log_trace("GLFW terminated");
+        if (glfwInitialized) {
+            glfwTerminate();
+            libqb_log_trace("GLFW terminated");
+        }
 
 #ifdef QB64_WINDOWS
         auto result = timeEndPeriod(1);
@@ -2857,6 +2922,7 @@ class GLUTEmu {
                     }
                 }
 #endif
+                std::lock_guard lock(screenModeMutex);
                 screenMode = {desktopWidth, desktopHeight, refreshRate};
             }
         }
@@ -3273,6 +3339,7 @@ class GLUTEmu {
     int windowMaxWidth = -1, windowMaxHeight = -1;                             // current window size limits (in logical units, -1 for no limit)
     int framebufferWidth = 0, framebufferHeight = 0;                           // current framebuffer size (in pixel coordinates)
     std::atomic<float> windowContentScaleX = 1.0f, windowContentScaleY = 1.0f; // current window content scale (for high-DPI displays)
+    std::mutex screenModeMutex;
     std::tuple<int, int, int> screenMode = {0, 0, 0};                          // BASIC desktop dimensions and selected monitor refresh rate
     std::tuple<int, int, int> cachedWindowPosition = {0, 0, 0};                // GLFW screen coordinates, {0,0,0}: default, {1,x,y}: user, {-1,w,h}: centered (optional frame dimensions)
     GLFWcursor *cursor = nullptr;                                              // current mouse cursor
@@ -3301,6 +3368,8 @@ class GLUTEmu {
     GLUTEmu_CallbackMouseScroll mouseScrollFunction = nullptr;
     GLUTEmu_CallbackDropFiles dropFilesFunction = nullptr;
     std::atomic_bool isMainLoopRunning = false;
+    std::atomic<int64_t> requestedExitCode{NoExitRequested};
+    bool glfwInitialized = false;
     bool pendingResourceIcon = false;
     std::thread::id mainThreadId;
     libqb_mutex *msgQueueMutex;
@@ -3308,8 +3377,19 @@ class GLUTEmu {
 };
 
 std::tuple<int, int, int> GLUTEmu_ScreenGetMode() {
-    return GLUTEmu::Instance().ScreenGetMode();
+    auto &instance = GLUTEmu::Instance();
+    if (instance.MessageIsMainThread() || libqb_is_glut_up())
+        return instance.ScreenGetMode();
+    GLUTEmu::MessageScreenGetMode msg;
+    instance.MessageQueue(&msg);
+    msg.WaitForResponse();
+    return msg.mode;
 }
+
+void GLUTEmu_Prepare() { (void)GLUTEmu::Instance(); }
+bool GLUTEmu_Initialize() { return GLUTEmu::Instance().Initialize(); }
+void GLUTEmu_ServiceDeviceInput() { GLUTEmu::Instance().ServiceDeviceInput(); }
+bool GLUTEmu_HasPendingWork() { return GLUTEmu::Instance().HasPendingWork(); }
 
 template <typename T> void GLUTEmu_WindowSetHint(GLUTEmu_WindowHint hint, const T value) {
     GLUTEmu::Instance().WindowSetHint<T>(hint, value);
@@ -3746,15 +3826,5 @@ void GLUTEmu_TimeSet(double time) {
 }
 
 void GLUTEmu_ProgramExit(int exitCode) {
-    if (GLUTEmu::Instance().MessageIsMainThread()) {
-        libqb_log_trace("Program exiting with code %d", exitCode);
-        GLUTEmu::Instance().WindowSetCloseFunction(nullptr);
-        GLUTEmu::Instance().WindowSetShouldClose(true);
-        exit(exitCode);
-    } else if (!GLUTEmu::Instance().MainLoopIsRunning()) {
-        libqb_log_trace("Program exiting with code %d before main loop start", exitCode);
-        exit(exitCode);
-    } else {
-        GLUTEmu::Instance().MessageQueue(new GLUTEmu::MessageProgramExit(exitCode));
-    }
+    GLUTEmu::Instance().RequestExit(exitCode);
 }

@@ -110,14 +110,6 @@ These libraries are pulled in when using any sound-related functionality.
 | TinySoundFont | MIT | license_tinysoundfont.txt | internal/c/parts/audio/extras/tinysoundfont/ |
 | ymfmidi | BSD-3-Clause | license_ymfmidi.txt | internal/c/parts/audio/extras/ymfmidi/ |
 
-## Game Controller Support
-
-This is used if you make use of game controller related functionality.
-
-| Library | License | License file | Location |
-| :------ | :-----: | :----------- | :------- |
-| libstem Gamepad | MIT | license_libstem_gamepad.txt | internal/c/parts/input/game_controller/libstem_gamepad/ |
-
 ## Common Dialogs Support
 
 This is used by libqb to show alerts and also by the common dialog functions and subroutines.

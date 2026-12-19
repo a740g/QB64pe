@@ -1,4 +1,4 @@
-// This file is for Console-Only programs. They never invoke GLUT so the setup here is much simpler.
+// Console-only programs never initialize GLFW or its controller subsystem.
 
 #include "libqb-common.h"
 
@@ -26,7 +26,8 @@ bool libqb_is_glut_thread() {
     return false;
 }
 
-// Since there's no GLUT thread to deal with we can just exit() like normal
+void libqb_wake_main_thread() {}
+
 void libqb_exit(int code) {
     exit(code);
 }

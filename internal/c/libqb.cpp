@@ -548,8 +548,6 @@ int32 get_hardware_img_index(int32 handle) {
     #define realloc(x,y) realloc2(x,y)
 */
 
-int64 device_event_index = 0;
-
 int32 lock_mainloop = 0; // 0=unlocked, 1=lock requested, 2=locked
 
 int32 lpos = 1;
@@ -23995,112 +23993,6 @@ error:
     error(5);
 }
 
-extern int32 func__devices();
-
-int32 func_stick(int32 i, int32 axis_group, int32 passed) {
-    // note: range: 1-254 (127=neutral), top-left to bottom-right positive
-    //             128 returned for unattached devices
-    // QB64 extension: 'i' allows for joystick selection 0,1->JoyA, 2,3->JoyB, 4,5->JoyC, etc
-    //                'axis_group' selects the pair of axes to read from, 1 is the default
-    if (device_last == 0)
-        func__devices(); // init device interface (if not already setup)
-    if (passed) {
-        if (axis_group < 1 || axis_group > 65535) {
-            error(5);
-            return 0;
-        }
-    } else {
-        axis_group = 1;
-    }
-    if (i < 0 || i > 65535) {
-        error(5);
-        return 0;
-    }
-    static int32 di, axis, i2, v;
-    static device_struct *d;
-    static double f;
-    axis = (i & 1) + (axis_group - 1) * 2;
-    i = i >> 1;
-    i2 = 0;
-    for (di = 1; di <= device_last; di++) {
-        d = &devices[di];
-        if (d->type == 1) {
-            if (i == i2) {
-                if (axis < d->lastaxis) {
-                    f = getDeviceEventAxisValue(d, d->queued_events - 1, axis);
-                    if (f > -0.01 && f <= 0.01)
-                        f = 0;
-                    v = qbr_double_to_long(f * 127.0) + 127;
-                    if (v > 254)
-                        v = 254;
-                    if (v < 1)
-                        v = 1;
-                    return v;
-                } // axis valid
-            }
-            i2++;
-        } // type==1
-    } // di
-    return 128;
-}
-
-int32 func_strig(int32 i, int32 controller, int32 passed) {
-    // note: returns 0 or -1(true)
-    // QB64 extension: 'i' refers to a button (b1,b1,b1,b1,b2,b2,b2,b2,b3,b3,b3,b3,b4,...)
-    //                'controller' overrides the controller implied by 'i', 1 is the default
-    if (device_last == 0)
-        func__devices(); // init device interface (if not already setup)
-    if (i < 0 || i > 65535) {
-        error(5);
-        return 0;
-    }
-    if (passed) {
-        if (controller < 1 || controller > 65535) {
-            error(5);
-            return 0;
-        }
-    } else {
-        controller = 1;
-        if (i & 2) {
-            controller = 2;
-            i -= 2;
-        }
-    }
-    static int32 di, button, method, c, v;
-    static device_struct *d;
-    button = (i >> 2) + 1;
-    method = (i & 1) + 1; // 1=if pressed since last call, 2=currently down
-    c = 1;
-    for (di = 1; di <= device_last; di++) {
-        d = &devices[di];
-        if (d->type == 1) {
-            if (c == controller) {
-                if (button <= d->lastbutton) { // button exists
-                    if (method == 1) {
-                        // method 1: pressed since last call
-                        if (button > 0 && button <= 256) {
-                            if (d->STRIG_button_pressed[button - 1]) {
-                                d->STRIG_button_pressed[button - 1] = 0;
-                                return -1;
-                            }
-                        }
-                        return 0;
-                    } else {
-                        // method 2: currently down
-                        v = getDeviceEventButtonValue(d, d->queued_events - 1, button - 1);
-                        if (v)
-                            return -1;
-                        else
-                            return 0;
-                    }
-                } // button exists
-            } // c==controller
-            c++;
-        } // type==1
-    } // di
-    return 0;
-}
-
 mem_block func__memimage(int32 i, int32 passed) {
 
     static mem_block b;
@@ -24167,14 +24059,6 @@ static int64_t lastTick = 0;
 static double deltaTick = 0;
 
 void GLUT_IDLE_FUNC() {
-#ifdef QB64_MACOSX
-#    ifdef DEPENDENCY_DEVICEINPUT
-    // must be in same thread as GLUT for OSX
-    QB64_GAMEPAD_POLL();
-    //[[[[NSApplication sharedApplication] mainWindow] standardWindowButton:NSWindowCloseButton] setEnabled:YES];
-#    endif
-#endif
-
 #ifdef QB64_GUI
     int64_t curTime = GetTicks();
 
@@ -24189,7 +24073,17 @@ void GLUT_IDLE_FUNC() {
     // If the error is positive, we sleep for that period of time.
     if (deltaTick > 0) {
         int32 msdelay = deltaTick;
-        Sleep(msdelay);
+        if (GameController_Enabled()) {
+            // Keep native input and attachment callbacks moving even when the
+            // requested rendering interval is much longer than a device poll.
+            const int64_t deadline = GetTicks() + msdelay;
+            for (int64_t remaining = deadline - GetTicks(); remaining > 0; remaining = deadline - GetTicks()) {
+                Sleep(static_cast<int32>(std::min<int64_t>(remaining, 8)));
+                GLUTEmu_ServiceDeviceInput();
+            }
+        } else {
+            Sleep(msdelay);
+        }
 
         int64_t sleepTime = GetTicks();
 
@@ -26203,31 +26097,11 @@ int main(int argc, char *argv[]) {
         img[i].console = 1;
     }
 
-    // setup default _DEVICE(s)
-    i = 0;
-
-    // keyboard
-    i++;
-    devices[i].type = DEVICETYPE_KEYBOARD;
-    devices[i].name = strdup("[KEYBOARD][BUTTON]"); // TODO: when re-writing game_controller.cpp use std::string
-    devices[i].lastbutton = 512;
-    devices[i].description = "Keyboard";
-    setupDevice(&devices[i]);
-
-    // mouse
-    i++;
-    devices[i].type = DEVICETYPE_MOUSE;
-    devices[i].name = strdup("[MOUSE][BUTTON][AXIS][WHEEL]"); // TODO: when re-writing game_controller.cpp use std::string
-    devices[i].lastbutton = Mouse_MaxSupportedButtons;        // buttons 1-8 (left, middle, right, +5 extras)
-    devices[i].lastaxis = 2;
-    devices[i].lastwheel = 4; // wheels 0/1 = raw motion, 2/3 = vertical/horizontal scroll
-    devices[i].description = "Mouse";
-    setupDevice(&devices[i]);
-
-    device_last = i;
-
-#ifdef DEPENDENCY_DEVICEINPUT
-    QB64_GAMEPAD_INIT();
+    // Set up the shared device registry before any input producers run.
+#if defined(DEPENDENCY_DEVICEINPUT) && !defined(DEPENDENCY_CONSOLE_ONLY)
+    DeviceInput_Initialize(true);
+#else
+    DeviceInput_Initialize(false);
 #endif
 
     libqb_http_init();
@@ -26255,13 +26129,6 @@ void MAIN_LOOP(void *unused) {
     int32 update = 0; // 0=update input,1=update display
 
 main_loop:
-
-#ifdef DEPENDENCY_DEVICEINPUT
-#    ifndef QB64_MACOSX
-    QB64_GAMEPAD_POLL();
-#    endif
-#endif
-
     if (lock_mainloop == 1) {
         lock_mainloop = 2;
         while (lock_mainloop == 2)
@@ -26395,11 +26262,6 @@ end_program:
     sub_close(NULL, 0);
 
     libqb_http_stop();
-
-// shutdown device interface
-#ifdef DEPENDENCY_DEVICEINPUT
-    QB64_GAMEPAD_SHUTDOWN();
-#endif
 
     libqb_exit(exit_code);
 }

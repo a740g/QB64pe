@@ -1,6 +1,13 @@
 $CONSOLE:ONLY
 
-print _DEVICES > 1;
+ON STRIG(0) GOSUB unexpectedPress
+STRIG(0) ON
+valid% = (_DEVICES = 2) AND (_DEVICE$(1) = "[KEYBOARD][BUTTON]") AND (_DEVICE$(2) = "[MOUSE][BUTTON][AXIS][WHEEL]") AND (STICK(0) = 128) AND (STRIG(0) = 0) AND (STRIG(1) = 0)
 _DELAY 1
-
+STRIG(0) OFF
+PRINT valid%;
 SYSTEM
+
+unexpectedPress:
+valid% = 0
+RETURN

@@ -8,6 +8,9 @@ void libqb_glut_presetup();
 // Starts the "main thread", including handling all the GLUT setup.
 void libqb_start_main_thread();
 
+// Wake the graphical owner thread while it is waiting for window creation.
+void libqb_wake_main_thread();
+
 // Used to support _ScreenShow, which can start the GLUT thread after the
 // program is started
 void libqb_start_glut_thread();

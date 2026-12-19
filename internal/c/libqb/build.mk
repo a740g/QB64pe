@@ -13,6 +13,7 @@ libqb-objs-y += $(PATH_LIBQB)/src/gfs.o
 libqb-objs-y += $(PATH_LIBQB)/src/qblist.o
 libqb-objs-y += $(PATH_LIBQB)/src/hexoctbin.o
 libqb-objs-y += $(PATH_LIBQB)/src/keyboard.o
+libqb-objs-y += $(PATH_LIBQB)/src/game_controller.o
 libqb-objs-y += $(PATH_LIBQB)/src/mouse.o
 libqb-objs-y += $(PATH_LIBQB)/src/console.o
 libqb-objs-y += $(PATH_LIBQB)/src/key-events.o
@@ -60,6 +61,10 @@ endif
 
 # The native-damage query is shared by the window owner and refresh wrapper.
 $(PATH_LIBQB)/src/glut-emu.o $(PATH_LIBQB)/src/main-thread-gui.o $(PATH_LIBQB)/src/window-gui.o: $(PATH_LIBQB)/include/glut-emu.h
+
+$(PATH_LIBQB)/src/game_controller.o $(PATH_LIBQB)/src/keyboard.o $(PATH_LIBQB)/src/mouse.o $(PATH_LIBQB)/src/glut-emu.o $(PATH_LIBQB)/src/main-thread-gui.o $(PATH_LIBQB)/src/main-thread-console.o: $(PATH_LIBQB)/include/game_controller.h
+$(PATH_LIBQB)/src/game_controller.o: $(PATH_INTERNAL_C)/parts/core/glfw/include/GLFW/glfw3.h
+$(libqb-objs-y) $(libqb-objs-yy) $(libqb-objs-): $(PATH_LIBQB)/include/event.h
 
 $(PATH_LIBQB)/src/%.o: $(PATH_LIBQB)/src/%.cpp
 	$(CXX) -O3 $(CXXFLAGS) -Wall -Wextra $< -c -o $@

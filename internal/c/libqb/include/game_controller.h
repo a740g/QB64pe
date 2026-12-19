@@ -1,72 +1,50 @@
 //----------------------------------------------------------------------------------------------------------------------
-// QB64-PE Game Controller Library
-// Powered by libstem Gamepad (https://github.com/ThemsAllTook/libstem_gamepad)
+// QB64-PE shared device input and GLFW game controller support
 //----------------------------------------------------------------------------------------------------------------------
 
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
-// device_struct constants
-#define QUEUED_EVENTS_LIMIT 1024
-#define DEVICETYPE_CONTROLLER 1
-#define DEVICETYPE_KEYBOARD 2
-#define DEVICETYPE_MOUSE 3
+struct qbs;
 
-struct device_struct {
-    int32_t used;
-    int32_t type;
-    // 0=Unallocated
-    // 1=Joystick/Gamepad
-    // 2=Keyboard
-    // 3=Mouse
-    char *name; // FIXME: this is modified by game_controller.cpp
-    int32_t connected;
-    int32_t lastbutton;
-    int32_t lastaxis;
-    int32_t lastwheel;
-    //--------------
-    int32_t max_events;
-    int32_t queued_events;
-    uint8_t *events; // the structure and size of the events depends greatly on the device and its capabilities
-    int32_t event_size;
-    //--------------
-    uint8_t STRIG_button_pressed[256]; // checked and cleared by the STRIG function
-    //--------------
-    void *handle_pointer;    // handle as pointer
-    int64_t handle_int;      // handle as integer
-    const char *description; // description provided by manufacturer
-    int64_t product_id;
-    int64_t vendor_id;
-    int32_t buttons;
-    int32_t axes;
-    int32_t balls;
-    int32_t hats;
-};
+// Called before starting the BASIC program thread. Keyboard and mouse slots
+// are always present, including in console-only programs.
+void DeviceInput_Initialize(bool enableControllers);
 
-struct onstrig_struct {
-    uint32_t id;    // the event ID to trigger (0=no event)
-    int64_t pass;   // the value to pass to the triggered event (only applicable to ON ... CALL ...(x)
-    uint8_t active; // 0=OFF, 1=ON, 2=STOP
-    uint8_t state;  // 0=untriggered,1=triggered,2=in progress(TIMER only),2+=multiple events queued(KEY only)
-};
+// GLFW lifecycle and polling, exclusively on the process's initial thread.
+bool GameController_Enabled();
+bool GameController_Running();
+void GameController_Start();
+void GameController_Poll();
+void GameController_Stop();
 
-extern int32_t device_last;
-extern int32_t device_max;
-extern device_struct *devices;
-extern onstrig_struct *onstrig;
-extern int32_t onstrig_inprogress;
+// Producers of the shared keyboard and mouse event streams. Each operation
+// publishes complete snapshots while holding the registry lock.
+void DeviceInput_KeyboardButton(uint32_t button, bool down);
+void DeviceInput_MouseButton(int32_t button, bool down);
+void DeviceInput_MousePosition(double x, double y);
+void DeviceInput_MouseMotion(double x, double y);
+void DeviceInput_MouseScroll(double x, double y);
 
-uint8_t getDeviceEventButtonValue(device_struct *device, int32_t eventIndex, int32_t objectIndex);
-void setDeviceEventButtonValue(device_struct *device, int32_t eventIndex, int32_t objectIndex, uint8_t value);
-double getDeviceEventAxisValue(device_struct *device, int32_t eventIndex, int32_t objectIndex);
-void setDeviceEventAxisValue(device_struct *device, int32_t eventIndex, int32_t objectIndex, double value);
-double getDeviceEventWheelValue(device_struct *device, int32_t eventIndex, int32_t objectIndex);
-void setDeviceEventWheelValue(device_struct *device, int32_t eventIndex, int32_t objectIndex, double value);
-void setupDevice(device_struct *device);
-int32_t createDeviceEvent(device_struct *device);
-void commitDeviceEvent(device_struct *device);
+// BASIC device input functions, also used by generated C++ programs.
+int32_t func__devices();
+qbs *func__device(int32_t i, int32_t passed);
+int32_t func__deviceinput(int32_t i, int32_t passed);
+int32_t func__button(int32_t i, int32_t passed);
+int32_t func__buttonchange(int32_t i, int32_t passed);
+double func__axis(int32_t i, int32_t passed);
+double func__wheel(int32_t i, int32_t passed);
+int32_t func__lastbutton(int32_t i, int32_t passed);
+int32_t func__lastaxis(int32_t i, int32_t passed);
+int32_t func__lastwheel(int32_t i, int32_t passed);
+int32_t func_stick(int32_t i, int32_t axis_group, int32_t passed);
+int32_t func_strig(int32_t i, int32_t controller, int32_t passed);
+void onstrig_setup(int32_t i, int32_t controller, int32_t controller_passed, uint32_t id, int64_t pass);
+void sub_strig(int32_t i, int32_t controller, int32_t option, int32_t passed);
 
-void QB64_GAMEPAD_INIT();
-void QB64_GAMEPAD_POLL();
-void QB64_GAMEPAD_SHUTDOWN();
+// Dispatch is program-specific and remains in qbx.cpp. Copy the event data
+// while locked and execute the generated BASIC handler outside the lock.
+bool DeviceInput_TakeStrigEvent(uint32_t &id, int64_t &pass);
+void DeviceInput_FinishStrigEvent();
+void DeviceInput_NotifyPendingStrigEvents();

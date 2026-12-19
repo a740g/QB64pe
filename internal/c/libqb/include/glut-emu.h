@@ -240,6 +240,10 @@ typedef void (*GLUTEmu_CallbackMouseScroll)(double x, double y, double xOffset, 
 typedef void (*GLUTEmu_CallbackDropFiles)(int count, const char *paths[]);
 
 std::tuple<int, int, int> GLUTEmu_ScreenGetMode();
+void GLUTEmu_Prepare();
+bool GLUTEmu_Initialize();
+void GLUTEmu_ServiceDeviceInput();
+bool GLUTEmu_HasPendingWork();
 template <typename T> void GLUTEmu_WindowSetHint(GLUTEmu_WindowHint hint, const T value);
 bool GLUTEmu_WindowCreate(int width, int height);
 bool GLUTEmu_WindowIsCreated();

@@ -126,7 +126,7 @@ These flags controls whether certain dependencies are compiled in or not. All of
 | `DEP_ICON` | Adds `_ICON` support. |
 | `DEP_ICON_RC` | Adds `$EXEICON` and `$VERSIONINFO` support, compiles `.rc` file into the executable on Windows |
 | `DEP_FONT` | Enables various `_FONT` related support. |
-| `DEP_DEVICEINPUT` | Enables game controller input support. |
+| `DEP_DEVICEINPUT` | Enables native GLFW [game controller](game-controllers.md) input for graphical programs. |
 | `DEP_ZLIB` | Adds `_DEFLATE` and `_INFLATE` support. |
 | `DEP_EMBED` | Compiles in data embedded via `$EMBED` statements. |
 | `DEP_CONSOLE` | On Windows, this gives the program console support (graphical support is still allowed) |
