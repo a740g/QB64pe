@@ -7,13 +7,13 @@
 #include "libqb-common.h"
 
 #if defined(QB64_WINDOWS)
-#include "logging.h"
-#include <windows.h>
-#include <commctrl.h>
-#include <versionhelpers.h>
-#include <bit>
-#include <cstdint>
-#include <string>
+#    include "logging.h"
+#    include <bit>
+#    include <commctrl.h>
+#    include <cstdint>
+#    include <string>
+#    include <versionhelpers.h>
+#    include <windows.h>
 
 class WinWglSurface {
   public:
@@ -24,10 +24,12 @@ class WinWglSurface {
     WinWglSurface() = default;
     WinWglSurface(const WinWglSurface &) = delete;
     WinWglSurface &operator=(const WinWglSurface &) = delete;
-    ~WinWglSurface() { Destroy(); }
 
-    bool Create(GLFWwindow *owner, RefreshFunction refresh = nullptr, DpiChangeFunction dpiChange = nullptr,
-                TrackingLimitsFunction trackingLimits = nullptr) {
+    ~WinWglSurface() {
+        Destroy();
+    }
+
+    bool Create(GLFWwindow *owner, RefreshFunction refresh = nullptr, DpiChangeFunction dpiChange = nullptr, TrackingLimitsFunction trackingLimits = nullptr) {
         // Transparent/EGL windows retain GLFW's original drawable path. This
         // helper never accesses GLFW private structures or changes its sources.
         if (glfwGetWindowAttrib(owner, GLFW_TRANSPARENT_FRAMEBUFFER) == GLFW_TRUE ||
@@ -64,8 +66,8 @@ class WinWglSurface {
 
         width = client.right - client.left;
         height = client.bottom - client.top;
-        child = CreateWindowExW(0, className.c_str(), L"", WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS,
-                                0, 0, width, height, parent, nullptr, module, this);
+        child = CreateWindowExW(0, className.c_str(), L"", WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, width, height, parent, nullptr, module,
+                                this);
         if (!child)
             return Fail("cannot create the drawable");
         dc = GetDC(child);
@@ -114,7 +116,9 @@ class WinWglSurface {
         return true;
     }
 
-    bool Active() const { return dc != nullptr; }
+    bool Active() const {
+        return dc != nullptr;
+    }
 
     bool Bind() const {
         if (!Active())
@@ -165,16 +169,14 @@ class WinWglSurface {
             // avoids assuming that its WM_USER/WM_APP range is available.
             refreshMessage = RegisterWindowMessageW(L"QB64PE_WGL_CLIENT_REFRESH_7F59A824");
             if (!refreshMessage) {
-                libqb_log_error("Windows WGL surface: cannot register the refresh message (%lu)",
-                                static_cast<unsigned long>(GetLastError()));
+                libqb_log_error("Windows WGL surface: cannot register the refresh message (%lu)", static_cast<unsigned long>(GetLastError()));
                 return; // The normal idle/refresh path remains available.
             }
         }
         refreshPending = true;
         if (!PostMessageW(parent, refreshMessage, reinterpret_cast<WPARAM>(this), 0)) {
             refreshPending = false;
-            libqb_log_error("Windows WGL surface: cannot post the refresh message (%lu)",
-                            static_cast<unsigned long>(GetLastError()));
+            libqb_log_error("Windows WGL surface: cannot post the refresh message (%lu)", static_cast<unsigned long>(GetLastError()));
         }
     }
 
@@ -184,8 +186,7 @@ class WinWglSurface {
         // GLUTEmu uses interval 1. GLFW disables that WGL interval on a
         // composited Windows 7 desktop, so preserve its DwmFlush path here.
         BOOL composition = FALSE;
-        if (!glfwGetWindowMonitor(window) && dwmComposition && dwmFlush &&
-            SUCCEEDED(dwmComposition(&composition)) && composition)
+        if (!glfwGetWindowMonitor(window) && dwmComposition && dwmFlush && SUCCEEDED(dwmComposition(&composition)) && composition)
             dwmFlush();
         if (!::SwapBuffers(dc))
             libqb_log_error("Windows WGL surface: cannot swap the drawable (%lu)", static_cast<unsigned long>(GetLastError()));
@@ -308,8 +309,8 @@ class WinWglSurface {
         // cannot clamp the new rectangle. Keep fullscreen, maximized and
         // minimized windows on their existing paths. GLFW still owns the
         // suggested rectangle, the window procedure and the DPI notification.
-        if (message == dpiChangedMessage && self->dpiChangeFunction && self->window &&
-            !glfwGetWindowMonitor(self->window) && !IsZoomed(hwnd) && !IsIconic(hwnd)) {
+        if (message == dpiChangedMessage && self->dpiChangeFunction && self->window && !glfwGetWindowMonitor(self->window) && !IsZoomed(hwnd) &&
+            !IsIconic(hwnd)) {
             self->dpiChangeFunction(self->window, true);
             const LRESULT result = self->defSubclass(hwnd, message, wParam, lParam);
             self->dpiChangeFunction(self->window, false);

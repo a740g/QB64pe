@@ -1,9 +1,9 @@
 #ifndef INCLUDE_LIBQB_EVENT_H
 #define INCLUDE_LIBQB_EVENT_H
 
+#include <atomic>
 #include <stddef.h>
 #include <stdint.h>
-#include <atomic>
 
 void error(int32_t error_number);
 void evnt(uint32_t linenumber, uint32_t inclinenumber = 0, const char *incfilename = NULL);
